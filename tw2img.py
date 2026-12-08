@@ -857,9 +857,11 @@ def _parse_tweet_result(result, user_parser):
     if nt.get("text"):
         full_text = nt["text"]
         entities  = nt.get("entity_set") or nt.get("entities") or leg.get("entities", {})
+        display_range = None   # legacy display_text_range doesn't apply to note_tweet text
     else:
         full_text = leg.get("full_text", "")
         entities  = leg.get("entities", {})
+        display_range = leg.get("display_text_range")
 
     broadcast_card = None
     raw_broadcast = result.get("card") or rt_result.get("card") or {}
@@ -974,6 +976,7 @@ def _parse_tweet_result(result, user_parser):
         "id":              result.get("rest_id"),
         "user":            user,
         "full_text":       full_text,
+        "display_range":   display_range,
         "entities":        entities,
         "ext_entities":    ext_entities,
         "media_attribution": media_attr,
@@ -1383,19 +1386,35 @@ def linkify(text, entities):
         text = re.sub(r"@(\w+)", r"@\1", text)
     return text.strip()
 
-def strip_all_lead_mentions(text, entities):
+def strip_all_lead_mentions(text, entities, display_range=None):
+    """Split off the auto-inserted reply prefix.
+
+    X's display_text_range[0] marks where the "real" text begins; everything
+    before it is the hidden reply-to prefix. An @mention the author typed
+    themselves (e.g. "@elonmusk @grok, what...") sits AFTER that offset and
+    must stay in the text. Without a range, fall back to stripping every
+    leading mention.
+    """
     mentions = sorted(entities.get("user_mentions", []), key=lambda x: x["indices"][0])
     reply_to_list = []
     current_pos = 0
+    limit = None
+    if display_range and len(display_range) == 2 and 0 <= display_range[0] <= len(text):
+        limit = display_range[0]
 
     for m in mentions:
         start, end = m["indices"]
+        if limit is not None and end > limit:
+            break
         if text[current_pos:start].strip() == "":
-            reply_to_list.append(m["screen_name"])
+            if m["screen_name"] not in reply_to_list:
+                reply_to_list.append(m["screen_name"])
             current_pos = end
         else:
             break
 
+    if limit is not None:
+        current_pos = limit
     return text[current_pos:].lstrip(), reply_to_list
 
 def _tombstone_label_html(sn, reason, text, tid=None, permalink=""):
@@ -2420,7 +2439,7 @@ def tweet_row_html(t, is_parent=False, no_source=False, is_reply=False):
     plabel = parody_label_html(u.get("parody_label", ""))
     grey   = "var(--grey)"
 
-    clean_text, reply_to_sns = strip_all_lead_mentions(t["full_text"], t["entities"])
+    clean_text, reply_to_sns = strip_all_lead_mentions(t["full_text"], t["entities"], t.get("display_range"))
 
     if not reply_to_sns and t["in_reply_to_sn"]:
         reply_to_sns = [t["in_reply_to_sn"]]
